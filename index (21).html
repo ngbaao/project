@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ninja Sword Prototype</title>
+<meta name="claude:search" content="A 3D ninja character prototype built with Three.js, viewable and controllable in the browser. The character wields a katana sword (now using an uploaded textured glTF model instead of the original plain blade) rendered at its hip, with idle and walk animations. Resembles a simple third-person game character viewer or sword-equip demo.">
+
+<style>
+  :root{
+    --bg-top:#bfe3ff;
+    --bg-bottom:#eaf6ff;
+    --ui-bg: rgba(20,20,30,0.55);
+    --ui-text:#f5f5f5;
+    --accent:#ffd34d;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg-top:#0e1420;
+      --bg-bottom:#1c2433;
+      --ui-bg: rgba(10,10,15,0.6);
+      --ui-text:#f5f5f5;
+    }
+  }
+  html, body{
+    margin:0; padding:0; width:100%; height:100%; overflow:hidden;
+    background: linear-gradient(var(--bg-top), var(--bg-bottom));
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  #canvas-wrap{ position:fixed; inset:0; }
+  canvas{ display:block; width:100%; height:100%; touch-action:none; }
+
+  #hud{
+    position:fixed; top:0; left:0; right:0;
+    padding: calc(12px + env(safe-area-inset-top,0px)) 16px 12px 16px;
+    display:flex; justify-content:space-between; align-items:flex-start;
+    pointer-events:none;
+  }
+  #title-card{
+    background: var(--ui-bg);
+    color: var(--ui-text);
+    padding: 10px 14px;
+    border-radius: 10px;
+    font-size: 13px;
+    line-height:1.5;
+    backdrop-filter: blur(6px);
+    max-width: 280px;
+  }
+  #title-card b{ color: var(--accent); }
+
+  #hint{
+    position:fixed;
+    bottom: calc(16px + env(safe-area-inset-bottom,0px));
+    left:50%; transform:translateX(-50%);
+    background: var(--ui-bg);
+    color: var(--ui-text);
+    padding: 8px 16px;
+    border-radius: 999px;
+    font-size: 13px;
+    backdrop-filter: blur(6px);
+    pointer-events:none;
+    white-space:nowrap;
+  }
+</style>
+</head>
+<body>
+<div id="canvas-wrap"></div>
+
+<div id="hud">
+  <div id="title-card">
+    <div><b>Ninja Sword — Prototype</b></div>
+    <div>Step 4: sword + character + camera + movement + double jump + sword swing.</div>
+    <div>No parkour, no combat yet — just the setup.</div>
+  </div>
+</div>
+
+<div id="hint">WASD to move · Space to jump (double jump!) · Left Click to swing sword · Hold Right Mouse + Drag to orbit · Scroll to zoom</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script>
+(function(){
+  "use strict";
+
+  const wrap = document.getElementById('canvas-wrap');
+
+  // ---------- Renderer / Scene / Camera ----------
+  const scene = new THREE.Scene();
+
+  function bgColorForScheme(){
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 0x1c2433 : 0xcfe9ff;
+  }
+  scene.background = new THREE.Color(bgColorForScheme());
+  scene.fog = new THREE.Fog(scene.background.getHex(), 25, 70);
+
+  const camera = new THREE.PerspectiveCamera(50, window.innerWidth/window.innerHeight, 0.1, 500);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  wrap.appendChild(renderer.domElement);
+
+  // ---------- Lighting ----------
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x445566, 0.9);
+  scene.add(hemi);
+
+  const sun = new THREE.DirectionalLight(0xffffff, 1.1);
+  sun.position.set(8, 15, 6);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -15;
+  sun.shadow.camera.right = 15;
+  sun.shadow.camera.top = 15;
+  sun.shadow.camera.bottom = -15;
+  sun.shadow.camera.far = 50;
+  scene.add(sun);
+
+  // ---------- Ground (flat, non-parkour — just a simple plane to stand on) ----------
+  const groundMat = new THREE.MeshStandardMaterial({ color: 0x4a7d4a, roughness: 0.95 });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(100, 100), groundMat);
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  // subtle grid for scale reference
+  const grid = new THREE.GridHelper(100, 50, 0x2f5a2f, 0x3a6b3a);
+  grid.position.y = 0.01;
+  scene.add(grid);
+
+  // ---------- Roblox-style blocky character ----------
+  const skin = new THREE.MeshStandardMaterial({ color: 0xf2c48d, roughness: 0.8 });
+  const shirt = new THREE.MeshStandardMaterial({ color: 0x2255cc, roughness: 0.7 });
+  const pants = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.7 });
+  const headMat = new THREE.MeshStandardMaterial({ color: 0xf2c48d, roughness: 0.8 });
+
+  const character = new THREE.Group();
+  character.position.set(0, 0, 0);
+  scene.add(character);
+
+  // Roblox classic proportions (approx, in studs-ish units scaled down):
+  // Torso: 2 x 2 x 1 ; Head: 1.25 cube ; Arms/Legs: 1 x 2 x 1
+  const TORSO_W=1.0, TORSO_H=1.3, TORSO_D=0.55;
+  const LIMB_W=0.45, LIMB_H=1.3, LIMB_D=0.45;
+  // Legs: each leg is half the torso's width, so the pair together matches torso width
+  const LEG_W=TORSO_W/2, LEG_H=1.3, LEG_D=TORSO_D;
+  const HEAD_S=0.85;
+
+  const root = new THREE.Group(); // lower torso pivot at hip height
+  root.position.y = LIMB_H + TORSO_H/2; // stand on ground: legs + half torso
+  character.add(root);
+
+  // Torso
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(TORSO_W, TORSO_H, TORSO_D), shirt);
+  torso.castShadow = true;
+  root.add(torso);
+
+  // Head group (pivot at neck)
+  const headPivot = new THREE.Group();
+  headPivot.position.y = TORSO_H/2;
+  root.add(headPivot);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(HEAD_S, HEAD_S, HEAD_S), headMat);
+  head.position.y = HEAD_S/2;
+  head.castShadow = true;
+  headPivot.add(head);
+  // simple face
+  const faceMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
+  const eyeGeo = new THREE.BoxGeometry(0.1, 0.1, 0.02);
+  const eyeL = new THREE.Mesh(eyeGeo, faceMat); eyeL.position.set(-0.18, 0.08, HEAD_S/2+0.01);
+  const eyeR = new THREE.Mesh(eyeGeo, faceMat); eyeR.position.set(0.18, 0.08, HEAD_S/2+0.01);
+  head.add(eyeL, eyeR);
+
+  // Arms (pivot at shoulder)
+  function makeArm(side){
+    const pivot = new THREE.Group();
+    pivot.position.set(side * (TORSO_W/2 + LIMB_W/2), TORSO_H/2 - 0.05, 0);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(LIMB_W, LIMB_H, LIMB_D), skin);
+    mesh.position.y = -LIMB_H/2;
+    mesh.castShadow = true;
+    pivot.add(mesh);
+    return { pivot, mesh };
+  }
+  const armL = makeArm(-1);
+  const armR = makeArm(1);
+  root.add(armL.pivot, armR.pivot);
+
+  // Legs (pivot at hip) — each leg half torso width, pair matches torso width
+  function makeLeg(side){
+    const pivot = new THREE.Group();
+    pivot.position.set(side * (LEG_W/2 + 0.01), -TORSO_H/2, 0);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(LEG_W, LEG_H, LEG_D), pants);
+    mesh.position.y = -LEG_H/2;
+    mesh.castShadow = true;
+    pivot.add(mesh);
+    return { pivot, mesh };
+  }
+  const legL = makeLeg(-0.5);
+  const legR = makeLeg(0.5);
+  root.add(legL.pivot, legR.pivot);
+
+  // ---------- Ninja headband (small accent so it doesn't read as a generic avatar) ----------
+  const bandMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.6 });
+  const band = new THREE.Mesh(new THREE.BoxGeometry(HEAD_S+0.02, 0.18, HEAD_S+0.02), bandMat);
+  band.position.y = 0.2;
+  head.add(band);
+
+  // ---------- KATANA (loaded from katana.glb, kept in its own file to keep this page small) ----------
+  const sword = new THREE.Group();
+  armR.pivot.add(sword);
+
+  const katanaLoader = new THREE.GLTFLoader();
+  katanaLoader.load('katana.glb', (gltf) => {
+    const katanaModel = gltf.scene;
+
+    // Scale/position derived from the model's own bounding box so the blade
+    // matches the reach and grip placement of the original prototype blade.
+    const box = new THREE.Box3().setFromObject(katanaModel);
+    const size = new THREE.Vector3();
+    box.getSize(size);
+    const targetLength = 3.43753229; // length of the prototype blade (local sword-group units)
+    const scaleFactor = targetLength / size.y;
+    katanaModel.scale.setScalar(scaleFactor);
+
+    // Re-measure after scaling to find the grip center and shift the model
+    // so the grip sits near the local origin (matching the old convention).
+    const scaledBox = new THREE.Box3().setFromObject(katanaModel);
+    const scaledCenter = new THREE.Vector3();
+    scaledBox.getCenter(scaledCenter);
+    // Grip is the upper ~25% of the model (opposite the blade tip at min.y)
+    const gripY = scaledBox.max.y - (scaledBox.max.y - scaledBox.min.y) * 0.12;
+    katanaModel.position.y -= gripY;
+
+    katanaModel.traverse((node) => {
+      if (node.isMesh) {
+        node.castShadow = true;
+        node.receiveShadow = true;
+      }
+    });
+
+    sword.add(katanaModel);
+  }, (error) => {
+    console.error('Failed to load katana model:', error);
+  });
+
+  // Place the grip in the right hand; the blade hangs vertically downward
+  // beside the character (same placement as the original prototype blade).
+  sword.position.y -= 1.15;
+  sword.position.z += -0.15;
+  sword.rotation.set(-1.6, 0, 0);
+
+  // ---------- Swing swoosh trail (simple curved translucent plane) ----------
+  const swooshMat = new THREE.MeshBasicMaterial({
+    color: 0xeaf4ff, transparent: true, opacity: 0.0,
+    side: THREE.DoubleSide, depthWrite: false
+  });
+  const swooshGeo = new THREE.PlaneGeometry(1.8, 0.65, 12, 1);
+  // Curve the plane into an arc so it reads as a slash trail rather than a flat rectangle
+  {
+    const pos = swooshGeo.attributes.position;
+    for (let i = 0; i < pos.count; i++){
+      const x = pos.getX(i);
+      const bend = Math.sin((x / 1.8 + 0.5) * Math.PI) * 0.45;
+      pos.setZ(i, pos.getZ(i) + bend);
+    }
+    swooshGeo.computeVertexNormals();
+  }
+  const swoosh = new THREE.Mesh(swooshGeo, swooshMat);
+  swoosh.position.set(0, 1.15, 0.1);
+  swoosh.visible = false;
+  sword.add(swoosh);
+  armL.pivot.rotation.x = 0.08;
+
+  // ---------- Input state (WASD) ----------
+  const keys = { w:false, a:false, s:false, d:false };
+  const KEY_MAP = {
+    KeyW:'w', ArrowUp:'w',
+    KeyA:'a', ArrowLeft:'a',
+    KeyS:'s', ArrowDown:'s',
+    KeyD:'d', ArrowRight:'d'
+  };
+  // Track the last time each key received a real keydown. Because the artifact
+  // runs in an iframe, clicking outside it can silently steal focus without a
+  // keyup or blur ever reaching us (the browser's native key-repeat just stops).
+  // A real held key re-fires every <100ms via OS auto-repeat, so if a "held" key
+  // hasn't been refreshed in a while, it's stale — force it off every frame.
+  const lastKeyTime = { w:0, a:0, s:0, d:0 };
+  const STALE_MS = 700; // longer than typical OS initial key-repeat delay
+
+  window.addEventListener('keydown', (e) => {
+    const k = KEY_MAP[e.code];
+    if (k){ keys[k] = true; lastKeyTime[k] = performance.now(); e.preventDefault(); }
+  });
+  window.addEventListener('keyup', (e) => {
+    const k = KEY_MAP[e.code];
+    if (k){ keys[k] = false; e.preventDefault(); }
+  });
+  function clearAllKeys(){ keys.w = keys.a = keys.s = keys.d = false; }
+  window.addEventListener('blur', clearAllKeys);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearAllKeys();
+  });
+  document.addEventListener('mouseleave', clearAllKeys);
+  window.addEventListener('pointerout', (e) => {
+    if (!e.relatedTarget) clearAllKeys();
+  });
+
+  function clearStaleKeys(){
+    // Most reliable signal: if the document/tab doesn't currently have focus,
+    // no real key can be "held" right now — clear immediately, every frame.
+    if (!document.hasFocus()){
+      clearAllKeys();
+      return;
+    }
+    const now = performance.now();
+    for (const k of ['w','a','s','d']){
+      if (keys[k] && (now - lastKeyTime[k]) > STALE_MS) keys[k] = false;
+    }
+  }
+
+  // ---------- Roblox-style camera rig ----------
+  // Camera orbits a target point near the character's upper torso, at fixed distance (zoomable),
+  // only rotating on RIGHT mouse drag (classic Roblox default-camera behavior).
+  const camRig = {
+    target: new THREE.Vector3(0, LIMB_H + TORSO_H * 0.9, 0),
+    distance: 6,
+    minDistance: 2.2,
+    maxDistance: 14,
+    yaw: Math.PI * 0.15,   // horizontal angle
+    pitch: 0.28,           // vertical angle (radians above horizontal)
+    minPitch: -0.3,
+    maxPitch: 1.3
+  };
+
+  function updateCameraPosition(){
+    const { target, distance, yaw, pitch } = camRig;
+    const x = target.x + distance * Math.cos(pitch) * Math.sin(yaw);
+    const y = target.y + distance * Math.sin(pitch);
+    const z = target.z + distance * Math.cos(pitch) * Math.cos(yaw);
+    camera.position.set(x, y, z);
+    camera.lookAt(target);
+  }
+  updateCameraPosition();
+
+  // ---------- Right-mouse-drag orbit input ----------
+  let dragging = false;
+  let lastX = 0, lastY = 0;
+  const ROTATE_SPEED = 0.0055;
+
+  renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  renderer.domElement.addEventListener('mousedown', (e) => {
+    if (e.button === 2) { // right mouse button only — Roblox-style
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+    }
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+
+    camRig.yaw -= dx * ROTATE_SPEED;
+    camRig.pitch += dy * ROTATE_SPEED;
+    camRig.pitch = Math.max(camRig.minPitch, Math.min(camRig.maxPitch, camRig.pitch));
+    updateCameraPosition();
+  });
+
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 2) dragging = false;
+  });
+  window.addEventListener('blur', () => { dragging = false; });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) dragging = false;
+  });
+  document.addEventListener('mouseleave', () => { dragging = false; });
+
+  // Scroll to zoom
+  renderer.domElement.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    camRig.distance += e.deltaY * 0.01;
+    camRig.distance = Math.max(camRig.minDistance, Math.min(camRig.maxDistance, camRig.distance));
+    updateCameraPosition();
+  }, { passive: false });
+
+  // Basic touch support: one-finger drag also orbits (so it's usable on mobile/trackpad-only)
+  let touchId = null;
+  renderer.domElement.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 1) {
+      touchId = e.touches[0].identifier;
+      lastX = e.touches[0].clientX;
+      lastY = e.touches[0].clientY;
+      dragging = true;
+    }
+  }, { passive: true });
+  renderer.domElement.addEventListener('touchmove', (e) => {
+    if (!dragging) return;
+    const t = Array.from(e.touches).find(t => t.identifier === touchId);
+    if (!t) return;
+    const dx = t.clientX - lastX;
+    const dy = t.clientY - lastY;
+    lastX = t.clientX;
+    lastY = t.clientY;
+    camRig.yaw -= dx * ROTATE_SPEED;
+    camRig.pitch += dy * ROTATE_SPEED;
+    camRig.pitch = Math.max(camRig.minPitch, Math.min(camRig.maxPitch, camRig.pitch));
+    updateCameraPosition();
+  }, { passive: true });
+  renderer.domElement.addEventListener('touchend', () => { dragging = false; touchId = null; });
+
+  // ---------- Resize ----------
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // ---------- Movement ----------
+  const MOVE_SPEED = 35.5; // units per second
+  const TURN_SPEED = 14;  // how snappily the character rotates to face movement dir
+  let walkCycle = 0;
+  let isMoving = false;
+
+  // ---------- Jump / double jump ----------
+  const GRAVITY = -28;
+  const JUMP_VELOCITY = 14; // higher jump
+  const GROUND_Y = 0;
+  let velocityY = 0;
+  let airY = 0;           // character's extra height above ground (feet position offset)
+  let grounded = true;
+  let jumpsUsed = 0;
+  const MAX_JUMPS = 2;    // double jump
+
+  // ---------- Sword swing ----------
+  const SWING_DURATION = 0.38; // seconds
+  let swinging = false;
+  let swingT = 0; // 0..1 progress through the swing
+
+  function startSwing(){
+    if (swinging) return; // no spam-clicking into a new swing mid-animation
+    swinging = true;
+    swingT = 0;
+    swoosh.visible = true;
+  }
+
+  // Left mouse button triggers the swing (right is reserved for camera orbit)
+  renderer.domElement.addEventListener('mousedown', (e) => {
+    if (e.button === 0) startSwing();
+  });
+  // Touch tap also swings, as long as it's a quick tap rather than the orbit-drag
+  let tapStartTime = 0, tapMoved = false;
+  renderer.domElement.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 1){ tapStartTime = performance.now(); tapMoved = false; }
+  }, { passive: true });
+  renderer.domElement.addEventListener('touchmove', () => { tapMoved = true; }, { passive: true });
+  renderer.domElement.addEventListener('touchend', () => {
+    if (!tapMoved && (performance.now() - tapStartTime) < 250) startSwing();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space'){
+      e.preventDefault();
+      if (jumpsUsed < MAX_JUMPS){
+        velocityY = JUMP_VELOCITY;
+        grounded = false;
+        jumpsUsed += 1;
+      }
+    }
+  });
+
+  function updateJump(dt){
+    if (!grounded || airY > 0 || velocityY !== 0){
+      velocityY += GRAVITY * dt;
+      airY += velocityY * dt;
+      if (airY <= GROUND_Y){
+        airY = GROUND_Y;
+        velocityY = 0;
+        grounded = true;
+        jumpsUsed = 0;
+      }
+    }
+    character.position.y = airY;
+  }
+
+  function updateMovement(dt){
+    // Build input vector in camera space (camera-relative, Roblox-style):
+    // forward/back relative to where the camera is currently looking (yaw only),
+    // independent of the right-drag orbit which only affects the view.
+    let ix = 0, iz = 0;
+    if (keys.w) iz -= 1;
+    if (keys.s) iz += 1;
+    if (keys.a) ix -= 1;
+    if (keys.d) ix += 1;
+
+    isMoving = (ix !== 0 || iz !== 0);
+
+    if (isMoving){
+      const len = Math.hypot(ix, iz);
+      ix /= len; iz /= len;
+
+      // Rotate input by camera yaw so 'W' always means "camera forward"
+      const yaw = camRig.yaw;
+      const sinY = Math.sin(yaw), cosY = Math.cos(yaw);
+      const worldX = ix * cosY + iz * sinY;
+      const worldZ = -ix * sinY + iz * cosY;
+
+      character.position.x += worldX * MOVE_SPEED * dt;
+      character.position.z += worldZ * MOVE_SPEED * dt;
+
+      // Face movement direction (smoothly)
+      const targetAngle = Math.atan2(worldX, worldZ);
+      let delta = targetAngle - character.rotation.y;
+      // shortest angular path
+      delta = ((delta + Math.PI) % (Math.PI * 2)) - Math.PI;
+      character.rotation.y += delta * Math.min(1, TURN_SPEED * dt);
+
+      walkCycle += dt * 7;
+    } else {
+      walkCycle = 0;
+    }
+
+    // Camera target follows the character
+    camRig.target.set(character.position.x, LIMB_H + TORSO_H * 0.9 + character.position.y, character.position.z);
+    updateCameraPosition();
+  }
+
+  // Ease function for a snappy-but-smooth swing (fast start, soft finish)
+  function easeOutCubic(x){ return 1 - Math.pow(1 - x, 3); }
+
+  function updateSwing(dt){
+    if (!swinging) return;
+    swingT += dt / SWING_DURATION;
+    if (swingT >= 1){
+      swingT = 1;
+      swinging = false;
+      swoosh.visible = false;
+    }
+
+    const eased = easeOutCubic(Math.min(swingT, 1));
+    // Diagonal downward slash: arm sweeps from raised-back to across-and-down.
+    // rotation.x: shoulder swings forward/down; rotation.z: adds the diagonal cross-body motion.
+    armR.pivot.rotation.x = -1.1 + eased * 1.7;
+    armR.pivot.rotation.z = -0.9 + eased * 0.85;
+    // Slight torso twist into the swing for weight/impact
+    torso.rotation.y = Math.sin(eased * Math.PI) * 0.18;
+
+    // Swoosh trail: fades in quickly, holds briefly, fades out over the back half
+    const fade = swingT < 0.5 ? (swingT / 0.5) : (1 - (swingT - 0.5) / 0.5);
+    swooshMat.opacity = Math.max(0, fade) * 0.55;
+  }
+
+  // ---------- Idle / walk animation ----------
+  const clock = new THREE.Clock();
+  function animate(){
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.1);
+    const t = clock.getElapsedTime();
+
+    clearStaleKeys();
+    updateJump(dt);
+    updateMovement(dt);
+
+    if (!grounded){
+      // Simple airborne pose: legs tuck slightly, arms out a touch
+      legL.pivot.rotation.x = -0.35;
+      legR.pivot.rotation.x = 0.35;
+      armL.pivot.rotation.x = -0.2;
+      if (!swinging) armR.pivot.rotation.x = -0.35;
+    } else if (isMoving){
+      // Walking gait: legs swing opposite phase, left arm counter-swings.
+      // Right arm stays mostly in its sword-ready pose with a light swing added.
+      const swing = Math.sin(walkCycle) * 0.55;
+      legL.pivot.rotation.x = swing;
+      legR.pivot.rotation.x = -swing;
+      armL.pivot.rotation.x = 0.08 + -swing * 0.6;
+      if (!swinging) armR.pivot.rotation.x = -0.15 + swing * 0.35;
+      root.position.y = (LIMB_H + TORSO_H/2) + Math.abs(Math.sin(walkCycle)) * 0.05;
+      headPivot.rotation.y = 0;
+    } else {
+      legL.pivot.rotation.x = 0;
+      legR.pivot.rotation.x = 0;
+      root.position.y = (LIMB_H + TORSO_H/2) + Math.sin(t * 1.4) * 0.015;
+      headPivot.rotation.y = Math.sin(t * 0.5) * 0.08;
+      armL.pivot.rotation.x = 0.08 + Math.sin(t * 1.4) * 0.03;
+      if (!swinging) armR.pivot.rotation.x = -0.15;
+    }
+
+    if (!swinging) {
+      armR.pivot.rotation.z = -0.08;
+      torso.rotation.y = 0;
+    }
+    updateSwing(dt);
+
+    renderer.render(scene, camera);
+  }
+  animate();
+
+})();
+</script>
+</body>
+</html>
